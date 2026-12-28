@@ -262,7 +262,6 @@ textarea.field { padding: 12px 14px; line-height: 1.5; resize: none; }
 .btns { display: flex; gap: 8px; }
 .btns .second { margin: 0; width: auto; padding: 0 16px; min-height: 52px; white-space: nowrap; }
 
-/* AI 사진·PDF 스캔 & 검토 UI */
 .scan-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0 10px; }
 .scan-btn { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 22px 12px; border-radius: 16px; background: var(--sunk); border: 1.5px dashed var(--line); font-size: 15px; font-weight: 700; color: var(--ink); }
 .scan-btn:active { background: var(--water); border-color: var(--river); }
@@ -353,6 +352,11 @@ function pad(n) { return String(n).padStart(2, '0'); }
 function num(n) { return Math.abs(Math.round(n)).toLocaleString('ko-KR'); }
 function won(n) { return (n < 0 ? '-' : '') + num(n) + '원'; }
 function vibe(ms) { try { if (navigator.vibrate) navigator.vibrate(ms || 8); } catch (e) {} }
+function normalizePay(pay) {
+  var s = String(pay || '').trim();
+  if (/discount\s*plan\s*\+?/i.test(s) || /신한\s*디스카운트/i.test(s)) return '신한 디스카운트';
+  return s || '기타';
+}
 function short(n) {
   n = Math.abs(n);
   if (n < 10000) return num(n);
@@ -384,7 +388,7 @@ function group(list, key) {
   list.forEach(function (t) { var k = t[key] || '기타'; if (!map[k]) map[k] = { name: k, amt: 0, n: 0 }; map[k].amt += t.amt; map[k].n++; });
   return Object.keys(map).map(function (k) { return map[k]; }).sort(function (a, b) { return b.amt - a.amt; });
 }
-function arr(t) { return [t.date, t.type, t.writer, t.owner, t.cat, t.pay, t.memo, t.amt]; }
+function arr(t) { return [t.date, t.type, t.writer, t.owner, t.cat, normalizePay(t.pay), t.memo, t.amt]; }
 function icon(name) {
   var p = {
     home: '<path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z"></path>',
@@ -454,7 +458,7 @@ function call(action, payload) {
 }
 
 var UID = 0, REG = {}, REG_OLD = {};
-function reg(t) { t.id = ++UID; REG[t.id] = t; return t; }
+function reg(t) { t.pay = normalizePay(t.pay); t.id = ++UID; REG[t.id] = t; return t; }
 function live(t) {
   if (!t || S.tx.indexOf(t) !== -1) return t;
   var want = JSON.stringify(arr(t)), best = null;
@@ -463,7 +467,7 @@ function live(t) {
 }
 function ingest(rows) {
   REG_OLD = REG; REG = {};
-  S.tx = rows.map(function (r) { return reg({ row: r[0], date: r[1], type: r[2], writer: r[3], owner: r[4], cat: r[5], pay: r[6], memo: r[7], amt: r[8] }); });
+  S.tx = rows.map(function (r) { return reg({ row: r[0], date: r[1], type: r[2], writer: r[3], owner: r[4], cat: r[5], pay: normalizePay(r[6]), memo: r[7], amt: r[8] }); });
   S.queue.forEach(function (j) { if (j.action === 'add') S.tx.unshift(reg(j.tx)); });
   reindex();
 }
@@ -476,6 +480,9 @@ function reindex() {
 }
 function adopt(r) {
   S.user = r.user; S.users = r.users; S.today = r.today; S.master = r.master;
+  if (S.master && Array.isArray(S.master.payments)) {
+    S.master.payments = Array.from(new Set(S.master.payments.map(normalizePay)));
+  }
   S.rules = r.rules; S.budget = r.budget; S.catBudgets = r.catBudgets || {};
   S.hasGeminiKey = Boolean(r.hasGeminiKey); S.sheetUrl = r.sheetUrl;
 }
@@ -504,8 +511,11 @@ var laterTimer = 0;
 function later() { clearTimeout(laterTimer); laterTimer = setTimeout(function () { sync(false); }, 1500); }
 
 function saveAuth(api, key) {
-  S.api = api; S.key = key;
-  try { localStorage.setItem(STORE_AUTH, JSON.stringify({ api: api, key: key })); } catch (e) {}
+  var cleanApi = String(api || '').trim();
+  var match = cleanApi.match(/^(https:\/\/script\.google\.com\/macros\/s\/[^/?#]+\/exec)/i);
+  if (match) cleanApi = match[1];
+  S.api = cleanApi; S.key = String(key || '').trim();
+  try { localStorage.setItem(STORE_AUTH, JSON.stringify({ api: S.api, key: S.key })); } catch (e) {}
 }
 function remember(r) {
   try {
@@ -529,6 +539,7 @@ function saveQueue() {
 function loadQueue() {
   try {
     (JSON.parse(localStorage.getItem(STORE_Q) || '[]') || []).forEach(function (p) {
+      p.pay = normalizePay(p.pay);
       S.queue.push({ action: 'add', payload: p, tx: { row: 0, wait: true, date: p.date, type: p.type, writer: p.writer, owner: p.owner, cat: p.cat, pay: p.pay, memo: p.memo, amt: p.amt } });
     });
   } catch (e) {}
@@ -578,7 +589,6 @@ function pump() {
   });
 }
 
-/* ---------- 화면 렌더링 ---------- */
 function render() {
   if (S.locked) return;
   $('tabs').style.display = '';
@@ -589,7 +599,7 @@ function render() {
   }).join('');
   var v = $('view'), y = v.scrollTop;
   if (!S.ready) {
-    v.innerHTML = '<section class="hero"><div class="top"><div class="monthnav"><span class="title" style="padding-left:8px">비버 가계부</span></div></div><div class="body"><div class="lab">' + (S.failed ? '불러오지 못했어요' : '가계부를 불러오고 있어요') + '</div><div class="big">&nbsp;</div><div class="cmp"></div><div class="pair"><div><div class="lab">&nbsp;</div><div class="v">&nbsp;</div></div></div></div><div class="water" style="height:24%">' + wave() + '</div></section>';
+    v.innerHTML = '<section class="hero"><div class="top"><div class="monthnav"><span class="title" style="padding-left:8px">비버 가계부</span></div></div><div class="body"><div class="lab">' + (S.failed ? '불러오지 못했어요' : '가계부를 불러오고 있어요') + '</div><div class="big"> </div><div class="cmp"></div><div class="pair"><div><div class="lab"> </div><div class="v"> </div></div></div></div><div class="water" style="height:24%">' + wave() + '</div></section>';
     return;
   }
   v.innerHTML = { home: viewHome, cal: viewCal, stat: viewStat, more: viewMore }[S.tab]();
@@ -672,7 +682,7 @@ function dayGroups(list) {
     var d = list[i].date, part = [];
     while (i < list.length && list[i].date === d) part.push(list[i++]);
     var out = total(part, '지출'), inn = total(part, '입금');
-    h += '<div class="day"><b>' + dayLabel(d) + '</b><span class="num">' + (inn ? '<span class="in">+' + num(inn) + '</span>' : '') + (inn && out ? '&nbsp;&nbsp;' : '') + (out ? '-' + num(out) : '') + '</span></div>' + rows(part);
+    h += '<div class="day"><b>' + dayLabel(d) + '</b><span class="num">' + (inn ? '<span class="in">+' + num(inn) + '</span>' : '') + (inn && out ? '  ' : '') + (out ? '-' + num(out) : '') + '</span></div>' + rows(part);
   }
   return h;
 }
@@ -682,7 +692,7 @@ function rows(list, withDate) {
     if (withDate) sub.push(t.date.slice(0, 4) === S.today.slice(0, 4) ? Number(t.date.slice(5, 7)) + '월 ' + Number(t.date.slice(8)) + '일' : t.date.replace(/-/g, '.'));
     if (m) sub.push(t.cat);
     if (t.owner && t.owner !== '우리') sub.push(t.owner);
-    if (t.pay) sub.push(t.pay);
+    if (t.pay) sub.push(normalizePay(t.pay));
     return '<button type="button" class="row' + (t.wait ? ' wait' : '') + '" data-a="edit" data-v="' + t.id + '"><span class="ic" aria-hidden="true">' + (EMOJI[t.cat] || '🧾') + '</span><span class="mid"><span class="t" style="display:block">' + esc(m || t.cat) + '</span><span class="s" style="display:block">' + sub.map(function (x) { return '<span>' + esc(x) + '</span>'; }).join('') + '</span></span><span class="a num' + (t.type === '입금' ? ' in' : '') + '">' + (t.type === '입금' ? '+' : '-') + num(t.amt) + '</span></button>';
   }).join('') + '</div>';
 }
@@ -707,7 +717,6 @@ function viewCal() {
   return h + '<div class="pad"></div>';
 }
 
-/* ---------- 통계 ---------- */
 function bars(id, items, sum, limit, act, prev, budgets) {
   var open = S.openAll[id], show = open ? items : items.slice(0, limit), max = items.length ? items[0].amt : 1;
   return show.map(function (g) {
@@ -747,7 +756,7 @@ function statMonth() {
     + '<section class="block"><h2>고정비와 변동비</h2><div class="split"><i style="flex:' + fixed + '"></i><i style="flex:' + flex + '"></i></div><div class="legend"><div><span class="dot" style="background:var(--river)"></span>고정비 ' + Math.round(fixed / sum * 100) + '%<span class="v num">' + won(fixed) + '</span></div><div style="text-align:right"><span class="dot" style="background:var(--bark)"></span>변동비 ' + Math.round(flex / sum * 100) + '%<span class="v num">' + won(flex) + '</span></div></div>'
     + '<p class="note">고정비는 정기 내역과 ' + FIXED.join(', ') + '를 더한 값이에요.</p></section>'
     + '<section class="block"><h2>누구에게 썼나</h2>' + bars('owner', group(list, 'owner'), sum, 6, 'owner') + '</section>'
-    + '<section class="block"><h2>무엇으로 냈나</h2>' + bars('pay', group(list, 'pay'), sum, 5, 'pay') + '</section>';
+    + '<section class="block"><h2>무엇으로 냈나</h2>' + bars('pay', group(list.map(function (t) { return Object.assign({}, t, { pay: normalizePay(t.pay) }); }), 'pay'), sum, 5, 'pay') + '</section>';
 }
 function yearList(y, until) {
   var out = [];
@@ -783,7 +792,6 @@ function statYear() {
     + '<section class="block"><h2>누구에게 썼나</h2>' + (outs.length ? bars('yowner', group(outs, 'owner'), out, 6, 'yowner') : '') + '</section>';
 }
 
-/* ---------- 더보기 ---------- */
 function ruleWhen(r) { return r.cycle === 'WEEKLY' ? '매주 ' + (WD[WD_EN.indexOf(r.spec)] || '') + '요일' : '매달 ' + Number(r.spec) + '일'; }
 function viewMore() {
   var rules = S.rules.slice().sort(function (a, b) { return (b.active - a.active) || (a.cycle < b.cycle ? -1 : a.cycle > b.cycle ? 1 : 0) || (Number(a.spec) || 0) - (Number(b.spec) || 0); });
@@ -809,7 +817,6 @@ function viewMore() {
     + '</section><div class="pad"></div>';
 }
 
-/* ---------- 덧창 ---------- */
 function openLayer(html, cls) {
   var d = document.createElement('div');
   d.className = 'layer ' + (cls || '');
@@ -846,7 +853,6 @@ function toast(msg, label, undo) {
   toastTimer = setTimeout(function () { $('toast').classList.remove('on'); }, undo ? 5000 : 2400);
 }
 
-/* ---------- 영수증 사진 & PDF 분석 (Gemini API) ---------- */
 function openScanSheet() {
   if (!S.ready) { toast('가계부를 불러온 뒤 다시 눌러 주세요'); return; }
   var keyWarn = S.hasGeminiKey ? '' : '<div style="background:var(--alert-soft);color:var(--alert);padding:12px 14px;border-radius:12px;font-size:13.5px;margin-bottom:12px;line-height:1.5">Gemini API 키가 아직 등록되지 않았어요. ' + btn('geminiKey', '', '', '<b style="color:var(--alert);text-decoration:underline">키 등록하기</b>') + '</div>';
@@ -911,7 +917,7 @@ function handleMediaFile(file) {
     return call('parseMedia', { mimeType: payload.mimeType, data: payload.data, fileName: file.name });
   }).then(function (r) {
     closeLayer();
-    var items = (r.items || []).map(function (it) { return Object.assign({ keep: true }, it); });
+    var items = (r.items || []).map(function (it) { return Object.assign({ keep: true }, it, { pay: normalizePay(it.pay) }); });
     if (!items.length) { toast('인식된 거래 내역이 없어요. 선명한 사진이나 다른 파일로 시도해 주세요.'); return; }
     AI.items = items;
     openAiReview();
@@ -948,7 +954,7 @@ function drawAiReview() {
       + '<input class="field full" type="text" data-ai-idx="' + i + '" data-ai-f="memo" value="' + esc(it.memo) + '" placeholder="상호명 / 메모">'
       + '<select class="field" data-ai-idx="' + i + '" data-ai-f="type">' + opts(['지출', '입금'], it.type) + '</select>'
       + '<select class="field" data-ai-idx="' + i + '" data-ai-f="cat">' + opts(cats, it.cat) + '</select>'
-      + '<select class="field" data-ai-idx="' + i + '" data-ai-f="pay">' + opts(m.payments, it.pay) + '</select>'
+      + '<select class="field" data-ai-idx="' + i + '" data-ai-f="pay">' + opts(m.payments, normalizePay(it.pay)) + '</select>'
       + '<select class="field" data-ai-idx="' + i + '" data-ai-f="owner">' + opts(m.owners, it.owner) + '</select>'
       + '</div></div>';
   }).join('');
@@ -965,24 +971,23 @@ function updateAiSummary() {
   if (saveBtn) saveBtn.textContent = sel.length ? '선택한 ' + sel.length + '건 한 번에 저장하기' : '저장할 항목을 선택해 주세요';
 }
 
-/* ---------- 입력 화면 ---------- */
 function learn() {
   if (S.hist) return S.hist;
   var h = { memo: {}, freq: [], cat: { '지출': {}, '입금': {} }, pay: {}, catPay: {} }, since = addDays(S.today, -150), ruleMemo = {};
   S.rules.forEach(function (r) { ruleMemo[r.memo] = 1; });
   S.tx.slice().sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; }).forEach(function (t) {
-    var recent = t.date >= since, m = memoOf(t);
+    var recent = t.date >= since, m = memoOf(t), p = normalizePay(t.pay);
     if (recent) {
       (h.cat[t.type] || {})[t.cat] = ((h.cat[t.type] || {})[t.cat] || 0) + 1;
       if (t.type === '지출') {
-        h.pay[t.pay] = (h.pay[t.pay] || 0) + 1;
+        h.pay[p] = (h.pay[p] || 0) + 1;
         var cp = h.catPay[t.cat] = h.catPay[t.cat] || {};
-        cp[t.pay] = (cp[t.pay] || 0) + 1;
+        cp[p] = (cp[p] || 0) + 1;
       }
     }
     if (!m) return;
     var k = t.type + '|' + m.toLowerCase(), e = h.memo[k];
-    if (!e) e = h.memo[k] = { memo: m, type: t.type, cat: t.cat, pay: t.pay, owner: t.owner, n: 0, amts: [] };
+    if (!e) e = h.memo[k] = { memo: m, type: t.type, cat: t.cat, pay: p, owner: t.owner, n: 0, amts: [] };
     if (recent) e.n++;
     if (e.amts.length < 3) e.amts.push(t.amt);
   });
@@ -1001,6 +1006,7 @@ function openForm(init) {
     repeat: false, set: {}, all: {}, keys: true, fresh: false, warned: ''
   };
   Object.keys(init || {}).forEach(function (k) { F[k] = init[k]; });
+  F.pay = F.pay ? normalizePay(F.pay) : '';
   var isRule = F.mode === 'rule', edit = F.mode === 'edit' || F.ruleId;
   var rightActs = edit
     ? btn(isRule ? 'askRemoveRule' : 'removeTx', '', 'iconbtn danger', '<span style="font-size:15px;font-weight:600">삭제</span>')
@@ -1085,7 +1091,7 @@ function drawSug() {
 }
 function fillFrom(e, force) {
   if (!F.set.cat || force) F.cat = e.cat;
-  if (!F.set.pay || force) F.pay = S.master.payments.indexOf(e.pay) !== -1 ? e.pay : bestPay(e.cat);
+  if (!F.set.pay || force) F.pay = S.master.payments.indexOf(normalizePay(e.pay)) !== -1 ? normalizePay(e.pay) : bestPay(e.cat);
   if (!F.set.owner || force) F.owner = e.owner;
 }
 function bestPay(cat) {
@@ -1112,11 +1118,15 @@ function parseSms(text) {
     if (dayNo(s) > dayNo(S.today) + 1) s = (y - 1) + s.slice(4);
     r.date = s;
   }
-  var keys = [['신한', '신한'], ['현대', '현대'], ['KB|국민', 'KB|국민'], ['토스', '토스'], ['네이버', '네이버'], ['카카오', '카카오'], ['나라사랑', '나라사랑'], ['스마일|Smile', 'Smile|스마일']];
+  var keys = [
+    ['discount\\s*plan\\s*\\+?|신한\\s*디스카운트', '신한 디스카운트'],
+    ['신한', '신한'], ['현대', '현대'], ['KB|국민', 'KB|국민'], ['토스', '토스'],
+    ['네이버', '네이버'], ['카카오', '카카오'], ['나라사랑', '나라사랑'], ['스마일|Smile', 'Smile|스마일']
+  ];
   keys.some(function (k) {
     if (!new RegExp(k[0], 'i').test(t)) return false;
     var hit = S.master.payments.filter(function (p) { return new RegExp(k[1], 'i').test(p); })[0];
-    if (hit) r.pay = hit;
+    if (hit) r.pay = normalizePay(hit);
     return Boolean(hit);
   });
   var rest = t.replace(/\([^)]*\)/g, ' ').replace(/\[[^\]]*\]/g, '\n')
@@ -1137,13 +1147,18 @@ function saveForm(again) {
   if (!F.amt) { F.keys = true; drawForm('amt'); return hint('금액을 입력해 주세요.'); }
   if (!F.cat) return hint('카테고리를 골라 주세요.');
   if (!F.pay) F.pay = F.type === '입금' ? S.master.payments[0] : bestPay(F.cat);
+  F.pay = normalizePay(F.pay);
   if (F.mode === 'rule') return saveRule();
   if (F.mode === 'add') {
+    if (F.type === '지출' && /충전|이체/.test(F.memo + ' ' + F.cat)) {
+      if (!confirm('충전·이체 내역은 실제 결제와 중복 집계될 수 있어요.\n그래도 지출로 저장할까요?')) return;
+    }
     var same = S.tx.filter(function (t) { return t.date === F.date && t.type === F.type && t.amt === F.amt; })[0], sig = F.date + F.type + F.amt;
     if (same && F.warned !== sig) {
       F.warned = sig;
       return hint('같은 날 같은 금액이 이미 있어요 (' + (memoOf(same) || same.cat) + '). 따로 적으려면 한 번 더 눌러 주세요.');
     }
+    if (!confirm('[' + F.date + '] ' + F.cat + ' ' + num(F.amt) + '원을 저장할까요?')) return;
     var p = { date: F.date, type: F.type, writer: F.writer, owner: F.owner, cat: F.cat, pay: F.pay, memo: F.memo, amt: F.amt };
     vibe(14);
     addTx(p);
@@ -1166,18 +1181,21 @@ function saveForm(again) {
   }
   var t = live(F.tx) || F.tx, orig = arr(t), tag = tagOf(t), next = { date: F.date, type: F.type, writer: F.writer, owner: F.owner, cat: F.cat, pay: F.pay, memo: (F.memo + (tag ? ' ' + tag : '')).trim(), amt: F.amt };
   if (JSON.stringify(orig) === JSON.stringify(arr(next))) { closeLayer(); return; }
+  if (!confirm('[' + F.date + '] ' + F.cat + ' ' + num(F.amt) + '원으로 수정할까요?')) return;
   vibe(12);
   Object.keys(next).forEach(function (k) { t[k] = next[k]; });
   reindex(); closeLayer(); render(); refreshSearch(); toast('수정했어요');
   enqueue({ action: 'update', tx: t, payload: Object.assign({ orig: orig }, next) });
 }
 function addTx(p) {
+  p.pay = normalizePay(p.pay);
   var t = reg(Object.assign({ row: 0, wait: true }, p));
   S.tx.unshift(t); reindex(); render();
   enqueue({ action: 'add', tx: t, payload: Object.assign({ cid: Date.now().toString(36) + Math.random().toString(36).slice(2, 8) }, p) });
 }
 function removeTx() {
   var t = live(F.tx) || F.tx, orig = arr(t);
+  if (!confirm('[' + t.date + '] ' + (memoOf(t) || t.cat) + ' (' + num(t.amt) + '원)을 삭제할까요?')) return;
   vibe(16);
   S.tx = S.tx.filter(function (x) { return x !== t; });
   reindex(); closeLayer(); render(); refreshSearch();
@@ -1188,7 +1206,7 @@ function busyButton(on) { var b = LAYERS.length && LAYERS[LAYERS.length - 1].que
 function saveRule() {
   if (F.cycle === 'WEEKLY' && WD_EN.indexOf(F.spec) === -1) { $('fHint').textContent = '요일을 골라 주세요.'; return; }
   busyButton(true);
-  call('saveRule', { id: F.ruleId || '', type: F.type, writer: F.writer, owner: F.owner, cat: F.cat, pay: F.pay, memo: F.memo, amt: F.amt, cycle: F.cycle, spec: F.spec, start: F.start, end: F.end, holiday: F.cycle === 'WEEKLY' ? 'NONE' : F.holiday })
+  call('saveRule', { id: F.ruleId || '', type: F.type, writer: F.writer, owner: F.owner, cat: F.cat, pay: normalizePay(F.pay), memo: F.memo, amt: F.amt, cycle: F.cycle, spec: F.spec, start: F.start, end: F.end, holiday: F.cycle === 'WEEKLY' ? 'NONE' : F.holiday })
     .then(function (r) { S.rules = r.rules; closeLayer(); render(); toast(r.added.length ? '저장하고 오늘 내역도 적었어요' : '정기 내역을 저장했어요'); if (r.added.length) later(); })
     .catch(function (e) { busyButton(false); if ($('fHint')) $('fHint').textContent = e.message; });
 }
@@ -1202,7 +1220,7 @@ function refreshSearch() {
   var q = $('q').value.trim().toLowerCase();
   if (!q) { $('qOut').innerHTML = '<div class="empty">저장된 전체 내역을 빠르게 찾아요.</div>'; return; }
   var words = q.split(/\s+/), hit = S.tx.filter(function (t) {
-    var s = (memoOf(t) + ' ' + t.cat + ' ' + t.pay + ' ' + t.owner + ' ' + t.amt + ' ' + num(t.amt) + ' ' + t.date + ' ' + t.date.slice(0, 4) + '년 ' + Number(t.date.slice(5, 7)) + '월').toLowerCase();
+    var s = (memoOf(t) + ' ' + t.cat + ' ' + normalizePay(t.pay) + ' ' + t.owner + ' ' + t.amt + ' ' + num(t.amt) + ' ' + t.date + ' ' + t.date.slice(0, 4) + '년 ' + Number(t.date.slice(5, 7)) + '월').toLowerCase();
     return words.every(function (w) { return s.indexOf(w) !== -1; });
   }).sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
   showList('qOut', hit);
@@ -1210,11 +1228,10 @@ function refreshSearch() {
 function showList(id, hit, n) {
   n = n || 60;
   var out = total(hit, '지출'), inn = total(hit, '입금');
-  $(id).innerHTML = hit.length ? '<div class="day"><b>' + hit.length + '건</b><span class="num">' + (inn ? '<span class="in">+' + num(inn) + '</span>&nbsp;&nbsp;' : '') + (out ? '-' + num(out) : '') + '</span></div>' + rows(hit.slice(0, n), true) + (hit.length > n ? '<div style="padding:8px 20px 24px">' + btn('moreRows', id, 'more', '더 보기') + '</div>' : '') : '<div class="empty">찾는 내역이 없어요.</div>';
+  $(id).innerHTML = hit.length ? '<div class="day"><b>' + hit.length + '건</b><span class="num">' + (inn ? '<span class="in">+' + num(inn) + '</span>  ' : '') + (out ? '-' + num(out) : '') + '</span></div>' + rows(hit.slice(0, n), true) + (hit.length > n ? '<div style="padding:8px 20px 24px">' + btn('moreRows', id, 'more', '더 보기') + '</div>' : '') : '<div class="empty">찾는 내역이 없어요.</div>';
   S.listed = { id: id, hit: hit, n: n };
 }
 
-/* ---------- 액션 처리 ---------- */
 var ACT = {
   connectLink: function () {
     var raw = ($('connLink').value || '').trim();
@@ -1243,13 +1260,14 @@ var ACT = {
     if (!it) return;
     closeLayer();
     if (F) closeLayer();
-    openForm({ mode: 'add', date: it.date, type: it.type, amt: it.amt, owner: it.owner, cat: it.cat, pay: it.pay, memo: it.memo, keys: false, fresh: true, set: { cat: 1, pay: 1, owner: 1 } });
+    openForm({ mode: 'add', date: it.date, type: it.type, amt: it.amt, owner: it.owner, cat: it.cat, pay: normalizePay(it.pay), memo: it.memo, keys: false, fresh: true, set: { cat: 1, pay: 1, owner: 1 } });
   },
   aiSaveAll: function () {
     var selected = AI.items.filter(function (x) { return x.keep && x.amt > 0; }).map(function (x) {
-      return { date: x.date, type: x.type, writer: S.user, owner: x.owner, cat: x.cat, pay: x.pay, memo: x.memo, amt: x.amt };
+      return { date: x.date, type: x.type, writer: S.user, owner: x.owner, cat: x.cat, pay: normalizePay(x.pay), memo: x.memo, amt: x.amt };
     });
     if (!selected.length) { toast('저장할 항목을 선택해 주세요'); return; }
+    if (!confirm('선택한 ' + selected.length + '건을 가계부에 한 번에 저장할까요?')) return;
     busyButton(true);
     call('addBatch', { items: selected }).then(function (r) {
       vibe(16);
@@ -1308,7 +1326,11 @@ var ACT = {
   openAll: function (v) { S.openAll[v] = !S.openAll[v]; render(); },
   drill: function (v) {
     var k = v.slice(0, v.indexOf('|')), name = v.slice(v.indexOf('|') + 1), yearly = k.charAt(0) === 'y', key = yearly ? k.slice(1) : k;
-    var hit = (yearly ? yearList(S.year) : S.byM[S.ym] || []).filter(function (t) { return t.type === '지출' && (t[key] || '기타') === name; }).sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
+    var hit = (yearly ? yearList(S.year) : S.byM[S.ym] || []).filter(function (t) {
+      if (t.type !== '지출') return false;
+      var val = key === 'pay' ? normalizePay(t.pay) : (t[key] || '기타');
+      return val === name;
+    }).sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
     openLayer(head((yearly ? S.year + '년 ' : monthLabel(S.ym) + ' ') + name) + '<div class="scroll" id="dOut"></div>');
     showList('dOut', hit);
   },
@@ -1318,7 +1340,7 @@ var ACT = {
     if (!t) { toast('방금 바뀐 내역이에요. 목록을 다시 열어 주세요.'); return; }
     if (t.wait) { toast('저장하는 중이에요. 잠시 뒤에 눌러 주세요.'); return; }
     if (LAYERS.length && !LAYERS[LAYERS.length - 1].querySelector('#q')) closeLayer();
-    openForm({ mode: 'edit', tx: t, type: t.type, date: t.date, amt: t.amt, owner: t.owner, cat: t.cat, pay: t.pay, memo: memoOf(t), writer: t.writer, keys: false, fresh: true, set: { cat: 1, pay: 1, owner: 1 } });
+    openForm({ mode: 'edit', tx: t, type: t.type, date: t.date, amt: t.amt, owner: t.owner, cat: t.cat, pay: normalizePay(t.pay), memo: memoOf(t), writer: t.writer, keys: false, fresh: true, set: { cat: 1, pay: 1, owner: 1 } });
   },
   type: function (v) { if (F.type === v) return; F.type = v; F.cat = ''; F.pay = ''; F.set = {}; F.owner = v === '입금' ? S.user : '우리'; drawForm(); },
   amt: function () { $('fMemo').blur(); F.keys = true; F.fresh = F.amt > 0; drawForm('amt'); },
@@ -1339,7 +1361,7 @@ var ACT = {
   },
   shift: function (v) { F.date = addDays(F.date, Number(v)); drawForm(); },
   cat: function (v) { vibe(6); F.cat = v; F.set.cat = 1; if (!F.set.pay && F.type === '지출') F.pay = bestPay(v); if (F.amt) F.keys = false; $('fHint').textContent = ''; drawForm(); },
-  pay: function (v) { F.pay = v; F.set.pay = 1; drawForm(); },
+  pay: function (v) { F.pay = normalizePay(v); F.set.pay = 1; drawForm(); },
   owner: function (v) { F.owner = v; F.set.owner = 1; drawForm(); },
   writer: function (v) { F.writer = v; drawForm(); },
   all: function (v) { F.all[v] = true; drawForm(); },
@@ -1350,7 +1372,7 @@ var ACT = {
     if (!F.amt && e.amts.length >= 2 && e.amts[0] === e.amts[1]) { F.amt = e.amts[0]; F.fresh = true; }
     F.keys = true; $('fHint').textContent = ''; drawForm();
   },
-  sug: function (v) { var e = F.sug[Number(v)]; $('fMemo').value = F.memo = e.memo; fillFrom(e, true); $('fMemo').blur(); if (!F.amt) F.keys = true; drawForm(); },
+  sug: function (v) { var e = learn().sug[Number(v)]; $('fMemo').value = F.memo = e.memo; fillFrom(e, true); $('fMemo').blur(); if (!F.amt) F.keys = true; drawForm(); },
   save: function () { saveForm(false); },
   saveMore: function () { saveForm(true); },
   removeTx: removeTx,
@@ -1367,7 +1389,7 @@ var ACT = {
     if (r.amt) F.amt = r.amt;
     if (r.date) F.date = r.date;
     F.memo = r.memo; $('fMemo').value = r.memo;
-    if (r.pay) { F.pay = r.pay; F.set.pay = 1; }
+    if (r.pay) { F.pay = normalizePay(r.pay); F.set.pay = 1; }
     F.keys = !r.amt; drawForm(); guessMemo();
     $('fHint').textContent = r.cancel ? '취소 문자예요. 새로 적지 말고 원래 내역을 찾아 지워 주세요.' : r.amt ? '' : '금액을 찾지 못했어요. 직접 입력해 주세요.';
   },
@@ -1377,7 +1399,7 @@ var ACT = {
   newRule: function () { openForm({ mode: 'rule', cycle: 'MONTHLY', spec: Number(S.today.slice(8)), holiday: 'NONE', start: S.today, end: '' }); },
   editRule: function (v) {
     var r = S.rules.filter(function (x) { return x.id === v; })[0];
-    if (r) openForm({ mode: 'rule', ruleId: r.id, type: r.type, amt: r.amt, owner: r.owner, cat: r.cat, pay: r.pay, memo: r.memo, writer: r.writer, cycle: r.cycle, spec: r.spec, holiday: r.holiday, start: r.start, end: r.end, keys: false, fresh: true, set: { cat: 1, pay: 1, owner: 1 } });
+    if (r) openForm({ mode: 'rule', ruleId: r.id, type: r.type, amt: r.amt, owner: r.owner, cat: r.cat, pay: normalizePay(r.pay), memo: r.memo, writer: r.writer, cycle: r.cycle, spec: r.spec, holiday: r.holiday, start: r.start, end: r.end, keys: false, fresh: true, set: { cat: 1, pay: 1, owner: 1 } });
   },
   toggleRule: function (v) {
     var r = S.rules.filter(function (x) { return x.id === v; })[0];
@@ -1440,7 +1462,7 @@ var ACT = {
     var headRow = ['날짜', '구분', '입력자', '주체', '카테고리', '지불방식', '메모', '금액'];
     var csvEsc = function (x) { return '"' + String(x === null || x === undefined ? '' : x).replace(/"/g, '""') + '"'; };
     var lines = [headRow.map(csvEsc).join(',')].concat(list.map(function (t) {
-      return [t.date, t.type, t.writer, t.owner, t.cat, t.pay, memoOf(t), t.amt].map(csvEsc).join(',');
+      return [t.date, t.type, t.writer, t.owner, t.cat, normalizePay(t.pay), memoOf(t), t.amt].map(csvEsc).join(',');
     }));
     var blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
     var a = document.createElement('a');
@@ -1478,7 +1500,7 @@ function monthsHtml(y) {
   var h = '<div style="display:flex;justify-content:center;align-items:center;margin-bottom:10px">' + btn('pickYear', y - 1, 'iconbtn quiet', icon('left'), '이전 해') + '<b style="min-width:80px;text-align:center;font-size:17px">' + y + '년</b>' + btn('pickYear', y + 1, 'iconbtn quiet', icon('right'), '다음 해') + '</div><div class="months">';
   for (var m = 1; m <= 12; m++) {
     var k = y + '-' + pad(m), o = total(S.byM[k] || [], '지출');
-    h += '<button type="button" data-a="setMonth" data-v="' + k + '"' + pressed(k === S.ym) + '>' + m + '월<small class="num">' + (o ? short(o) : '&nbsp;') + '</small></button>';
+    h += '<button type="button" data-a="setMonth" data-v="' + k + '"' + pressed(k === S.ym) + '>' + m + '월<small class="num">' + (o ? short(o) : ' ') + '</small></button>';
   }
   return h + '</div>' + btn('setMonth', S.today.slice(0, 7), 'second', '이번 달로');
 }
@@ -1526,7 +1548,7 @@ document.addEventListener('change', function (e) {
         if (validCats.indexOf(it.cat) === -1) it.cat = validCats[0] || '기타';
         drawAiReview();
       } else if (field) {
-        it[field] = e.target.value;
+        it[field] = field === 'pay' ? normalizePay(e.target.value) : e.target.value;
         updateAiSummary();
       }
     }
@@ -1584,7 +1606,7 @@ window.addEventListener('online', function () { if (S.queue.length) { setFailed(
   } else {
     try {
       var saved = JSON.parse(localStorage.getItem(STORE_AUTH) || 'null');
-      if (saved && saved.api && saved.key) { S.api = saved.api; S.key = saved.key; }
+      if (saved && saved.api && saved.key) saveAuth(saved.api, saved.key);
     } catch (e) {}
   }
 
@@ -1597,29 +1619,6 @@ window.addEventListener('online', function () { if (S.queue.length) { setFailed(
   if (S.queue.length) pump();
   sync(false);
 })();
-// 1) 입력창에서 저장하기 / 수정하기 눌렀을 때
-function saveForm(again) {
-  var hint = function (m) { $('fHint').textContent = m; };
-  F.memo = $('fMemo').value.trim();
-  if (!F.amt) { F.keys = true; drawForm('amt'); return hint('금액을 입력해 주세요.'); }
-  if (!F.cat) return hint('카테고리를 골라 주세요.');
-
-  // ★ 추가: 저장/수정 전 확인 메시지
-  var msg = F.mode === 'add'
-    ? `[${F.date}] ${F.cat} ${num(F.amt)}원을 저장할까요?`
-    : `[${F.date}] ${F.cat} ${num(F.amt)}원으로 수정할까요?`;
-  if (!confirm(msg)) return;
- // 2) 내역 삭제하기 눌렀을 때
-function removeTx() {
-  var t = live(F.tx) || F.tx, orig = arr(t);
-  // ★ 추가: 삭제 전 확인 메시지
-  if (!confirm(`[${t.date}] ${memoOf(t) || t.cat} (${num(t.amt)}원)을 삭제할까요?`)) return;
-  // saveForm() 안쪽, F.mode === 'add' 확인 부분에 추가
-if (F.type === '지출' && /충전|이체/.test(F.memo + ' ' + F.cat)) {
-  if (!confirm('네이버페이 충전·이체 내역은 실제 결제와 중복 집계될 수 있습니다.\n그래도 지출로 저장할까요?')) {
-    return;
-  }
-}
 </script>
 </body>
 </html>
