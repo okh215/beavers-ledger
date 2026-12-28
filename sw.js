@@ -30,3 +30,6 @@ self.addEventListener('fetch', (e) => {
       .catch(() => caches.match(e.request).then((m) => m || caches.match('./index.html')))
   );
 });
+self.addEventListener('fetch', (e) => {
+  const url = e.request.url;
+  if (e.request.method !== 'GET' || !url.startsWith('http') || url.includes('script.google.com') || url.includes('googleusercontent.com')) return;
