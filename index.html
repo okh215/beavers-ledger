@@ -1609,13 +1609,11 @@ function saveForm(again) {
     ? `[${F.date}] ${F.cat} ${num(F.amt)}원을 저장할까요?`
     : `[${F.date}] ${F.cat} ${num(F.amt)}원으로 수정할까요?`;
   if (!confirm(msg)) return;
-  ...
  // 2) 내역 삭제하기 눌렀을 때
 function removeTx() {
   var t = live(F.tx) || F.tx, orig = arr(t);
   // ★ 추가: 삭제 전 확인 메시지
   if (!confirm(`[${t.date}] ${memoOf(t) || t.cat} (${num(t.amt)}원)을 삭제할까요?`)) return;
-  ...
   // saveForm() 안쪽, F.mode === 'add' 확인 부분에 추가
 if (F.type === '지출' && /충전|이체/.test(F.memo + ' ' + F.cat)) {
   if (!confirm('네이버페이 충전·이체 내역은 실제 결제와 중복 집계될 수 있습니다.\n그래도 지출로 저장할까요?')) {
